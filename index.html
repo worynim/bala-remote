@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14211d">
+<title>BALA 조종기</title>
+<style>
+  :root { --bg:#14211d; --panel:#1e302a; --line:#38514a; --text:#eef5f1; --dim:#a3b8b0; --go:#ffb627; --stop:#ff5d4d; }
+  * { box-sizing:border-box; }
+  body { margin:0 auto; padding:16px; max-width:480px; background:var(--bg); color:var(--text);
+         font:16px/1.4 system-ui,sans-serif; display:flex; flex-direction:column; gap:16px; }
+  header { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+  #state { font-size:22px; font-weight:700; }
+  #info { color:var(--dim); font-size:14px; font-variant-numeric:tabular-nums; }
+  button { min-height:48px; padding:0 18px; border:1px solid var(--line); border-radius:12px;
+           background:var(--panel); color:var(--text); font:inherit; font-weight:600; }
+  button:disabled { opacity:.4; }
+  button:focus-visible, input:focus-visible, summary:focus-visible { outline:3px solid var(--go); outline-offset:2px; }
+  #connect { background:var(--go); border-color:var(--go); color:#241900; flex:none; }
+  #pad { position:relative; width:min(100%,46vh); min-width:220px; aspect-ratio:1; margin:0 auto;
+         border-radius:50%; background:var(--panel); border:2px solid var(--line);
+         touch-action:none; user-select:none; -webkit-user-select:none; }
+  #pad.off { opacity:.4; pointer-events:none; }
+  #knob { position:absolute; left:50%; top:50%; width:34%; height:34%; margin:-17%; border-radius:50%;
+          background:var(--go); pointer-events:none; }
+  .row { display:flex; gap:12px; }
+  .row button { flex:1; }
+  #stop { background:var(--stop); border-color:var(--stop); color:#2b0400; }
+  label { display:grid; grid-template-columns:7.5em 1fr 4em; align-items:center; gap:10px; min-height:44px; }
+  input[type=range] { width:100%; accent-color:var(--go); }
+  output { text-align:right; font-variant-numeric:tabular-nums; }
+  summary { min-height:44px; padding:10px 0; cursor:pointer; }
+  .note { color:var(--dim); font-size:14px; margin:4px 0 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div><div id="state" role="status">연결 안 됨</div><div id="info">로봇을 켜고 연결을 누르세요</div></div>
+  <button id="connect">연결</button>
+</header>
+
+<div id="pad" class="off" aria-label="조이스틱"><div id="knob"></div></div>
+
+<label>속도 제한 <input id="limit" type="range" min="20" max="100" step="10" value="50"><output id="limitOut">50%</output></label>
+<div class="row"><button id="go" disabled>시작</button><button id="stop" disabled>정지</button></div>
+
+<details>
+  <summary>균형 조절</summary>
+  <p class="note">바꾼 값은 바로 적용됩니다. 저장은 로봇이 멈춰 있을 때 이뤄집니다.</p>
+  <div id="params"></div>
+  <div class="row"><button id="cal" disabled>영점 다시 잡기</button><button id="save" disabled>저장</button></div>
+</details>
+
+<script>
+const UART = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const TX = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const STATES = ['영점 잡는 중', '세워 주세요', '균형 잡는 중', '정지됨', '센서 오류'];
+// 이름: [표시, 최대, 간격]. 최대는 펌웨어의 PARAMS 범위와 같다.
+const PARAMS = {
+  kp: ['기울기', 80, 0.5], kd: ['기울기 속도', 3, 0.01], kv: ['바퀴 속도', 0.2, 0.001],
+  kx: ['위치 유지', 0.2, 0.001], ki: ['자동 보정', 0.002, 0.00005], dead: ['모터 최소 출력', 60, 1],
+  vmax: ['최고 속도', 6000, 100], wmax: ['최고 회전', 4000, 100],
+};
+const $ = id => document.getElementById(id);
+const encoder = new TextEncoder(), decoder = new TextDecoder();
+let device, rx, sending = false, queue = [], stick = { x: 0, y: 0 }, dragging = false;
+
+// BLE 쓰기는 겹치면 실패하므로 하나씩 보낸다. 정지는 맨 앞에 넣는다.
+function send(text, urgent = false) {
+  if (!rx) return;
+  urgent ? queue.unshift(text) : queue.push(text);
+  pump();
+}
+async function pump() {
+  if (sending) return;
+  sending = true;
+  while (rx && queue.length) {
+    try { await rx.writeValueWithoutResponse(encoder.encode(queue.shift())); }
+    catch (e) { console.warn(e); }
+  }
+  sending = false;
+}
+
+// 연결 중에는 계속 보낸다. 끊기면 로봇이 0.4초 뒤 스스로 멈춘다.
+setInterval(() => {
+  if (!rx || queue.length || document.hidden) return;
+  const k = $('limit').value;
+  send(`D,${Math.round(-stick.y * k)},${Math.round(stick.x * k)}`);
+}, 80);
+
+function setConnected(on) {
+  $('connect').textContent = on ? '연결 끊기' : '연결';
+  $('pad').classList.toggle('off', !on);
+  for (const id of ['go', 'stop', 'cal', 'save']) $(id).disabled = !on;
+  document.querySelectorAll('#params input').forEach(i => i.disabled = !on);
+  if (!on) {
+    rx = null; queue = []; release();
+    $('state').textContent = '연결 안 됨';
+    $('info').textContent = '로봇을 켜고 연결을 누르세요';
+  }
+}
+
+$('connect').onclick = async () => {
+  if (device?.gatt.connected) return device.gatt.disconnect();
+  if (!navigator.bluetooth) {
+    $('info').textContent = '이 브라우저는 BLE를 지원하지 않습니다. 안드로이드 Chrome으로 여세요';
+    return;
+  }
+  $('connect').disabled = true;
+  try {
+    device = await navigator.bluetooth.requestDevice({ filters: [{ services: [UART] }] });
+    device.ongattserverdisconnected = () => setConnected(false);
+    $('state').textContent = '연결 중';
+    const service = await (await device.gatt.connect()).getPrimaryService(UART);
+    const tx = await service.getCharacteristic(TX);
+    tx.oncharacteristicvaluechanged = e => receive(decoder.decode(e.target.value));
+    await tx.startNotifications();
+    rx = await service.getCharacteristic(RX);
+    setConnected(true);
+    send('Q');
+  } catch (e) {
+    device?.gatt.disconnect();
+    setConnected(false);
+    if (e.name !== 'NotFoundError') $('info').textContent = '연결하지 못했습니다. 로봇 전원을 확인하고 다시 누르세요';
+  } finally { $('connect').disabled = false; }
+};
+
+function receive(line) {
+  const f = line.split(',');
+  if (f[0] === 'T') {
+    $('state').textContent = STATES[f[1]] ?? '알 수 없음';
+    $('info').textContent = `기울기 ${f[2]}°  균형점 ${f[3]}°  배터리 ${f[5]}%`;
+  } else if (f[0] === 'K' && PARAMS[f[1]]) {
+    showParam(f[1], +f[2]);
+  } else if (line === 'I,saved') {
+    $('save').textContent = '저장됨';
+    setTimeout(() => $('save').textContent = '저장', 1500);
+  }
+}
+
+// 조이스틱
+const pad = $('pad');
+function move(e) {
+  const r = pad.getBoundingClientRect(), R = r.width / 2;
+  let x = (e.clientX - r.left - R) / (R * 0.66), y = (e.clientY - r.top - R) / (R * 0.66);
+  const len = Math.hypot(x, y);
+  if (len > 1) { x /= len; y /= len; }
+  $('knob').style.transform = `translate(${x * R * 0.66}px,${y * R * 0.66}px)`;
+  // 가운데 근처의 작은 움직임은 무시한다.
+  const zone = v => Math.abs(v) < 0.1 ? 0 : v;
+  stick = { x: zone(x), y: zone(y) };
+}
+function release() { dragging = false; stick = { x: 0, y: 0 }; $('knob').style.transform = ''; }
+pad.onpointerdown = e => { pad.setPointerCapture(e.pointerId); dragging = true; move(e); };
+pad.onpointermove = e => { if (dragging) move(e); };
+pad.onpointerup = pad.onpointercancel = release;
+document.onvisibilitychange = () => { if (document.hidden) release(); };
+
+$('limit').oninput = () => $('limitOut').textContent = $('limit').value + '%';
+$('go').onclick = () => send('G');
+$('stop').onclick = () => { release(); send('S', true); };
+$('cal').onclick = () => { if (confirm('모터가 꺼집니다. 로봇을 손으로 잡았나요?')) send('C'); };
+$('save').onclick = () => { $('save').textContent = '멈추면 저장'; send('W'); };
+
+// 균형 조절 슬라이더
+for (const [name, [title, max, step]] of Object.entries(PARAMS)) {
+  const label = document.createElement('label');
+  label.innerHTML = `${title} <input type="range" id="p-${name}" min="0" max="${max}" step="${step}" disabled><output id="o-${name}">-</output>`;
+  $('params').append(label);
+  const input = label.querySelector('input');
+  input.oninput = () => $('o-' + name).textContent = input.value;
+  input.onchange = () => send(`P,${name},${input.value}`);
+}
+function showParam(name, value) {
+  $('p-' + name).value = value;
+  $('o-' + name).textContent = +value.toFixed(5);
+}
+</script>
+</body>
+</html>
