@@ -86,9 +86,15 @@ async function pump() {
 // 연결 중에는 계속 보낸다. 끊기면 로봇이 0.4초 뒤 스스로 멈춘다.
 setInterval(() => {
   if (!rx || queue.length || document.hidden) return;
-  const k = $('limit').value;
-  send(`D,${Math.round(-stick.y * k)},${Math.round(stick.x * k)}`);
+  send(driveCommand(stick, $('limit').value));
 }, 80);
+
+// 후진할 때는 회전을 뒤집어 조이스틱을 민 쪽으로 물러나게 한다.
+// 거의 옆으로 밀었을 때는 제자리 회전에 가까우므로 뒤집지 않는다.
+function driveCommand({ x, y }, limit) {
+  const turn = y > Math.abs(x) / 2 ? -x : x;
+  return `D,${Math.round(-y * limit)},${Math.round(turn * limit)}`;
+}
 
 function setConnected(on) {
   $('connect').textContent = on ? '연결 끊기' : '연결';
