@@ -29,6 +29,8 @@
   #stop { background:var(--stop); border-color:var(--stop); color:#2b0400; }
   label { display:grid; grid-template-columns:7.5em 1fr 4em; align-items:center; gap:10px; min-height:44px; }
   input[type=range] { width:100%; accent-color:var(--go); }
+  label.check { grid-template-columns:1fr auto; }
+  input[type=checkbox] { width:24px; height:24px; accent-color:var(--go); }
   output { text-align:right; font-variant-numeric:tabular-nums; }
   summary { min-height:44px; padding:10px 0; cursor:pointer; }
   .note { color:var(--dim); font-size:14px; margin:4px 0 12px; }
@@ -43,6 +45,7 @@
 <div id="pad" class="off" aria-label="조이스틱"><div id="knob"></div></div>
 
 <label>속도 제한 <input id="limit" type="range" min="20" max="100" step="10" value="50"><output id="limitOut">50%</output></label>
+<label class="check">후진할 때 조이스틱을 민 쪽으로 가기 <input id="flip" type="checkbox"></label>
 <div class="row"><button id="go" disabled>시작</button><button id="stop" disabled>정지</button></div>
 
 <details>
@@ -86,13 +89,13 @@ async function pump() {
 // 연결 중에는 계속 보낸다. 끊기면 로봇이 0.4초 뒤 스스로 멈춘다.
 setInterval(() => {
   if (!rx || queue.length || document.hidden) return;
-  send(driveCommand(stick, $('limit').value));
+  send(driveCommand(stick, $('limit').value, $('flip').checked));
 }, 80);
 
-// 후진할 때는 회전을 뒤집어 조이스틱을 민 쪽으로 물러나게 한다.
+// flip이면 후진할 때 회전을 뒤집어 조이스틱을 민 쪽으로 물러나게 한다.
 // 거의 옆으로 밀었을 때는 제자리 회전에 가까우므로 뒤집지 않는다.
-function driveCommand({ x, y }, limit) {
-  const turn = y > Math.abs(x) / 2 ? -x : x;
+function driveCommand({ x, y }, limit, flip) {
+  const turn = flip && y > Math.abs(x) / 2 ? -x : x;
   return `D,${Math.round(-y * limit)},${Math.round(turn * limit)}`;
 }
 
@@ -165,6 +168,9 @@ pad.onpointerup = pad.onpointercancel = release;
 document.onvisibilitychange = () => { if (document.hidden) release(); };
 
 $('limit').oninput = () => $('limitOut').textContent = $('limit').value + '%';
+// 후진 방향 설정은 이 폰에 저장한다. 처음에는 켜져 있다.
+$('flip').checked = localStorage.getItem('flip') !== 'off';
+$('flip').onchange = () => localStorage.setItem('flip', $('flip').checked ? 'on' : 'off');
 $('go').onclick = () => send('G');
 $('stop').onclick = () => { release(); send('S', true); };
 $('cal').onclick = () => { if (confirm('모터가 꺼집니다. 로봇을 손으로 잡았나요?')) send('C'); };
